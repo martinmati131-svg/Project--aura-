@@ -1,0 +1,9 @@
+{
+  "appId": "top.powerdreams.aura",
+  "appName": "AURA",
+  "webDir": "public",
+  "server": {
+    "url": "https://powerdreams.top",
+    "cleartext": false
+  }
+}
