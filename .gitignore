@@ -2,7 +2,20 @@ node_modules/
 .next/
 out/
 .env*
+<<<<<<< HEAD
 !.env.example
 <path-to-large-file>
 *.tar.gz
 code-server.tar.gz
+=======
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+.env
+.env.local
+.aura-storage/
+>>>>>>> 6300d3a (feat(gateway): add local storage fallback to /api/files and tool-calling /api/agent)
