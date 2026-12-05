@@ -1,6 +1,11 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import {
+  ActuatorCommand,
+  CommandReceipt,
+  SafeCommandExecutor,
+} from "@/contracts/aura-wire";
 import Link from "next/link";
 
 interface TelemetryPacket {
@@ -23,7 +28,79 @@ export default function DashboardPage() {
   const [commandStatus, setCommandStatus] = useState<string>("Ready");
   const [jogSteps, setJogSteps] = useState<number>(50);
   const [busy, setBusy] = useState<boolean>(false);
+  const executorRef = useRef<SafeCommandExecutor>(new SafeCommandExecutor());
+  const [estopLatched, setEstopLatched] = useState<boolean>(false);
+  const [receipts, setReceipts] = useState<CommandReceipt[]>([]);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+
+  const sendGuardedActuatorCommand = async (command: ActuatorCommand) => {
+    const executor = executorRef.current;
+    setBusy(true);
+    try {
+      const receipt = await executor.execute(command, async (validCmd) => {
+        const res = await fetch(`${bridgeUrl.replace(/\/$/, "")}/command`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(validCmd),
+        });
+        if (!res.ok) {
+          throw new Error(`Bridge HTTP ${res.status}`);
+        }
+      });
+
+      setEstopLatched(executor.isEstopLatched());
+      setReceipts((prev) => [receipt, ...prev].slice(0, 12));
+      setCommandStatus(`${receipt.kind}: ${receipt.status}`);
+      appendLog(
+        `[${receipt.status}] ${receipt.kind} (${receipt.id.slice(0, 8)})${
+          receipt.reason ? ` - ${receipt.reason}` : ""
+        }`
+      );
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      setEstopLatched(executor.isEstopLatched());
+      setCommandStatus(`Error: ${message}`);
+      appendLog(`[ERROR] ${command.kind}: ${message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const guardSteps = Math.max(1, Number(jogSteps) || 1);
+
+  const triggerGuardedEstop = () =>
+    sendGuardedActuatorCommand({
+      kind: "ESTOP",
+      id: crypto.randomUUID(),
+      issuedAt: Date.now(),
+    });
+
+  const triggerGuardedClearEstop = () =>
+    sendGuardedActuatorCommand({
+      kind: "ESTOP_CLEAR",
+      id: crypto.randomUUID(),
+      issuedAt: Date.now(),
+    });
+
+  const triggerGuardedCalibrate = () =>
+    sendGuardedActuatorCommand({
+      kind: "CALIBRATE",
+      id: crypto.randomUUID(),
+      issuedAt: Date.now(),
+      ttlMs: 5000,
+    });
+
+  const triggerGuardedJog = (dir: "rev" | "fwd") =>
+    sendGuardedActuatorCommand({
+      kind: "MOTOR_JOG",
+      id: crypto.randomUUID(),
+      axis: "X",
+      steps: dir === "rev" ? -guardSteps : guardSteps,
+      speedRpm: 120,
+      issuedAt: Date.now(),
+      ttlMs: 1500,
+    });
 
   const appendLog = (entry: string) => {
     const stamp = new Date().toLocaleTimeString();
@@ -218,16 +295,16 @@ export default function DashboardPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => sendCommand({ cmd: "estop" }, "E-STOP")}
+                disabled={busy || estopLatched}
+                onClick={triggerGuardedEstop}
                 className="bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-bold py-3 px-4 rounded-lg tracking-wider uppercase transition"
               >
                 E-STOP
               </button>
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => sendCommand({ cmd: "calibrate" }, "Calibrate")}
+                disabled={busy || estopLatched}
+                onClick={estopLatched ? triggerGuardedClearEstop : triggerGuardedCalibrate}
                 className="bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-semibold py-3 px-4 rounded-lg transition"
               >
                 Zero-Point Calibrate
@@ -251,7 +328,7 @@ export default function DashboardPage() {
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || estopLatched}
                   onClick={() =>
                     sendCommand({ cmd: "jog", dir: "rev", steps: safeSteps }, `Jog rev ${safeSteps}`)
                   }
@@ -261,7 +338,7 @@ export default function DashboardPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || estopLatched}
                   onClick={() =>
                     sendCommand({ cmd: "jog", dir: "fwd", steps: safeSteps }, `Jog fwd ${safeSteps}`)
                   }
@@ -273,7 +350,44 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          {/* Raw Telemetry & Command Log */}
+                    </div>
+          </div>
+            <div className="border-t border-slate-800 pt-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Command Receipts</span>
+                <span className="font-mono">
+                  Latch: {estopLatched ? "LATCHED" : "CLEAR"}
+                </span>
+              </div>
+              {receipts.length === 0 ? (
+                <p className="text-xs font-mono text-slate-500">
+                  No guarded receipts yet.
+                </p>
+              ) : (
+                receipts.map((r) => {
+                  const badgeClass =
+                    r.status === "EXECUTED"
+                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                      : r.status === "REJECTED_ESTOP_ACTIVE"
+                      ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                      : "bg-amber-500/15 text-amber-300 border-amber-500/40";
+                  return (
+                    <div
+                      key={`${r.id}-${r.executedAt}`}
+                      className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs font-mono"
+                    >
+                      <span className="text-slate-300">{r.kind}</span>
+                      <span className={`rounded border px-2 py-0.5 ${badgeClass}`}>
+                        {r.status}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+        </div>
+
+        {/* Raw Telemetry & Command Log */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-6 flex flex-col justify-between space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">Serial Bridge Stream Log</h2>
