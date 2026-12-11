@@ -348,10 +348,7 @@ export default function DashboardPage() {
                 </button>
               </div>
             </div>
-          </div>
 
-                    </div>
-          </div>
             <div className="border-t border-slate-800 pt-3 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span>Command Receipts</span>
