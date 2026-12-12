@@ -25,3 +25,4 @@ next-env.d.ts
 *.img
 >>>>>>> 7ae210e (feat(bridge): wire breadboard_bridge.py /command endpoint to ROS2_BRIDGE_URL)
 .cloudflare/
+aura-worker/
