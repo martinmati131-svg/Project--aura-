@@ -1,34 +1,70 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useSyncExternalStore } from "react";
 import { Bookmark } from "lucide-react";
 
 interface BookmarkButtonProps {
   postId: string;
 }
 
-export default function BookmarkButton({ postId }: BookmarkButtonProps) {
-  const [isBookmarked, setIsBookmarked] = useState(false);
+const STORAGE_KEY = "bookmarked_posts";
 
-  useEffect(() => {
-    const saved = JSON.parse(localStorage.getItem("bookmarked_posts") || "[]");
-    setIsBookmarked(saved.includes(postId));
-  }, [postId]);
+function readBookmarkedIds(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed: unknown = JSON.parse(
+      window.localStorage.getItem(STORAGE_KEY) || "[]"
+    );
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function subscribeBookmarks(callback: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === STORAGE_KEY) {
+      callback();
+    }
+  };
+  window.addEventListener("storage", handleStorage);
+  return () => window.removeEventListener("storage", handleStorage);
+}
+
+const emptyIds: string[] = [];
+let cachedRaw: string | null = null;
+let cachedIds: string[] = emptyIds;
+
+function getBookmarksSnapshot(): string[] {
+  if (typeof window === "undefined") return emptyIds;
+  const raw = window.localStorage.getItem(STORAGE_KEY);
+  if (raw === cachedRaw) {
+    return cachedIds;
+  }
+  cachedRaw = raw;
+  cachedIds = readBookmarkedIds();
+  return cachedIds;
+}
+
+export default function BookmarkButton({ postId }: BookmarkButtonProps) {
+  const bookmarkedIds = useSyncExternalStore(
+    subscribeBookmarks,
+    getBookmarksSnapshot,
+    () => emptyIds
+  );
+  const isBookmarked = bookmarkedIds.includes(postId);
 
   const toggleBookmark = () => {
-    const saved: string[] = JSON.parse(
-      localStorage.getItem("bookmarked_posts") || "[]"
-    );
-    let updated: string[];
+    const saved = readBookmarkedIds();
+    const updated = saved.includes(postId)
+      ? saved.filter((id) => id !== postId)
+      : [...saved, postId];
 
-    if (saved.includes(postId)) {
-      updated = saved.filter((id) => id !== postId);
-    } else {
-      updated = [...saved, postId];
-    }
-
-    localStorage.setItem("bookmarked_posts", JSON.stringify(updated));
-    setIsBookmarked(!isBookmarked);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
   };
 
   return (

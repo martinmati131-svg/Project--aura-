@@ -69,25 +69,26 @@ export default function DashboardPage() {
 
   const guardSteps = Math.max(1, Number(jogSteps) || 1);
 
-  const triggerGuardedEstop = () =>
+  const createCommandMeta = () => ({
+  ...createCommandMeta(),
+});
+
+const triggerGuardedEstop = () =>
     sendGuardedActuatorCommand({
       kind: "ESTOP",
-      id: crypto.randomUUID(),
-      issuedAt: Date.now(),
+      ...createCommandMeta(),
     });
 
   const triggerGuardedClearEstop = () =>
     sendGuardedActuatorCommand({
       kind: "ESTOP_CLEAR",
-      id: crypto.randomUUID(),
-      issuedAt: Date.now(),
+      ...createCommandMeta(),
     });
 
   const triggerGuardedCalibrate = () =>
     sendGuardedActuatorCommand({
       kind: "CALIBRATE",
-      id: crypto.randomUUID(),
-      issuedAt: Date.now(),
+      ...createCommandMeta(),
       ttlMs: 5000,
     });
 
