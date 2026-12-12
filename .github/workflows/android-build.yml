@@ -14,18 +14,14 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Build Docker Container Image
-        run: docker build -t aura-android-builder:latest -f ./Dockerfile .
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
-      - name: Compile Android Project inside Container
+      - name: Compile Android Project
         run: |
-          docker run --rm -v ${{ github.workspace }}:/app aura-android-builder:latest bash -c "
-            cd /app
-            if [ -f ./gradlew ]; then
-              chmod +x ./gradlew
-              ./gradlew assembleDebug
-            else
-              echo 'Gradle wrapper not found, checking SDK setup...'
-              sdkmanager --list
-            fi
-          "
+          cd android
+          chmod +x ./gradlew
+          ./gradlew assembleDebug
