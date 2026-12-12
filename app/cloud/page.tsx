@@ -48,8 +48,36 @@ export default function AuraCloudPage() {
   }, []);
 
   useEffect(() => {
-    loadFiles(folder);
-  }, [folder, loadFiles]);
+    let cancelled = false;
+    const qs = folder ? `?folder=${encodeURIComponent(folder)}` : "";
+    fetch(`/api/files${qs}`, { cache: "no-store" })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed to load files");
+        }
+        return data.files || [];
+      })
+      .then((nextFiles) => {
+        if (!cancelled) {
+          setFiles(nextFiles);
+          setError("");
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Error loading files");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [folder]);
 
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
