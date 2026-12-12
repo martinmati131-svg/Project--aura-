@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { AURA_POSTS, type PostItem } from "../data/posts";
 
@@ -77,7 +77,16 @@ export default function HomePage() {
     };
 
     const updated = [newPost, ...posts];
-    setPosts(updated);
+    if (typeof window !== "undefined") {
+      try {
+        const seedIds = new Set(AURA_POSTS.map((item) => item.id));
+        const customOnly = updated.filter((item) => !seedIds.has(item.id));
+        window.localStorage.setItem(CUSTOM_POSTS_KEY, JSON.stringify(customOnly));
+        window.dispatchEvent(new StorageEvent("storage", { key: CUSTOM_POSTS_KEY }));
+      } catch {
+        // Ignore storage write errors
+      }
+    }
     try {
       const seedIds = new Set(AURA_POSTS.map((item) => item.id));
       const customOnly = updated.filter((item) => !seedIds.has(item.id));
