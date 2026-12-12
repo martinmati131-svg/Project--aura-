@@ -1,10 +1,21 @@
 {
   "dependencies": {
+    "@ai-sdk/react": "^4.0.201",
+    "@base-ui/react": "^1.9.0",
     "@supabase/supabase-js": "^2.120.0",
+    "class-variance-authority": "^0.7.1",
     "cloudflare": "^7.5.0",
+    "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
+    "framer-motion": "^15.0.2",
+    "fuse.js": "^7.5.0",
+    "lucide-react": "^1.91.0",
+    "motion": "^15.0.2",
     "next": "^16.4.6",
+    "next-themes": "^0.4.6",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3"
   },
   "scripts": {
     "dev": "next dev",
