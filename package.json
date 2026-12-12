@@ -30,8 +30,12 @@
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.12",
     "@types/react": "19.3.0",
+    "and": "^0.0.3",
     "eslint": "^10.17.0",
     "eslint-config-next": "^16.5.1",
+    "lint": "^1.2.2",
+    "npm": "^12.2.3",
+    "run": "^2.1.14",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.8.3"
   }

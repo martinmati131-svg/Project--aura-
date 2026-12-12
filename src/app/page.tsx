@@ -1,29 +1,57 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import Link from "next/link";
 import { AURA_POSTS, type PostItem } from "../data/posts";
 
 const TAGS = ["ALL", "ROBOTICS", "EDGE-AI", "PYTHON", "RELEASE"] as const;
 
-export default function HomePage() {
-  const [posts, setPosts] = useState<PostItem[]>(AURA_POSTS);
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem("aura_custom_posts_v1");
-      if (!raw) return;
-      const saved: PostItem[] = JSON.parse(raw);
-      if (Array.isArray(saved) && saved.length > 0) {
-        setPosts((prev) => {
-          const existingIds = new Set(prev.map((item) => item.id));
-          const uniqueSaved = saved.filter((item) => item && !existingIds.has(item.id));
-          return [...uniqueSaved, ...prev];
-        });
-      }
-    } catch {
-      // Ignore storage read/parse errors
+const CUSTOM_POSTS_KEY = "aura_custom_posts_v1";
+let cachedCustomRaw: string | null = null;
+let cachedCustomPosts: PostItem[] = [];
+
+function getCustomPostsSnapshot(): PostItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_POSTS_KEY);
+    if (raw === cachedCustomRaw) return cachedCustomPosts;
+    cachedCustomRaw = raw;
+    if (!raw) {
+      cachedCustomPosts = [];
+      return cachedCustomPosts;
     }
-  }, []);
+    const parsed: unknown = JSON.parse(raw);
+    cachedCustomPosts = Array.isArray(parsed)
+      ? (parsed.filter((item): item is PostItem => Boolean(item && typeof item === "object" && "id" in item)) as PostItem[])
+      : [];
+    return cachedCustomPosts;
+  } catch {
+    cachedCustomPosts = [];
+    return cachedCustomPosts;
+  }
+}
+
+function subscribeCustomPosts(callback: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === CUSTOM_POSTS_KEY) callback();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+export default function HomePage() {
+  const savedCustomPosts = useSyncExternalStore(
+    subscribeCustomPosts,
+    getCustomPostsSnapshot,
+    () => []
+  );
+  const posts = (() => {
+    if (savedCustomPosts.length === 0) return AURA_POSTS;
+    const existingIds = new Set(AURA_POSTS.map((item) => item.id));
+    const uniqueSaved = savedCustomPosts.filter((item) => !existingIds.has(item.id));
+    return [...uniqueSaved, ...AURA_POSTS];
+  })();
   const [activeTag, setActiveTag] = useState<(typeof TAGS)[number]>("ALL");
   const [showComposer, setShowComposer] = useState(false);
   const [title, setTitle] = useState("");
