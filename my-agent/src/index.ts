@@ -5,9 +5,8 @@ export interface Env {
   ASSISTANT: DurableObjectNamespace<Assistant>;
 }
 
-interface AiRequestBody {
-  prompt?: string;
-  session?: string;
+interface AiResponse {
+  response?: string;
 }
 
 export class Assistant extends DurableObject<Env> {
@@ -15,105 +14,69 @@ export class Assistant extends DurableObject<Env> {
     return (await this.ctx.storage.get<string[]>("history")) ?? [];
   }
 
-  async chat(prompt: string): Promise<string> {
+  async chat(prompt: string): Promise<{ reply: string; history: string[] }> {
     const history = await this.getHistory();
-    const nextHistory = [...history.slice(-8), `User: ${prompt}`];
+    const messages = [
+      {
+        role: "system",
+        content: "You are a concise, helpful engineering assistant for Project Aura.",
+      },
+      ...history.map((entry, idx) => ({
+        role: idx % 2 === 0 ? "user" : "assistant",
+        content: entry,
+      })),
+      { role: "user", content: prompt },
+    ];
 
     const result = (await this.env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
-      messages: [
-        {
-          role: "system",
-          content: "You are the Project Aura agent assistant. Be concise, accurate, and technical."
-        },
-        {
-          role: "user",
-          content: nextHistory.join("\n")
-        }
-      ]
-    })) as { response?: string };
+      messages,
+    })) as AiResponse;
 
-    const reply = result.response ?? "";
-    await this.ctx.storage.put("history", [...nextHistory, `Assistant: ${reply}`].slice(-10));
-    return reply;
+    const reply = (result.response ?? "").trim() || "No response generated.";
+    const nextHistory = [...history, prompt, reply].slice(-10);
+    await this.ctx.storage.put("history", nextHistory);
+
+    return { reply, history: nextHistory };
   }
-}
-
-function getCorsHeaders(origin: string | null): HeadersInit {
-  const allowed = origin === "https://powerdreams.top" ? origin : "*";
-  return {
-    "Access-Control-Allow-Origin": allowed,
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization"
-  };
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const origin = request.headers.get("Origin");
-    const corsHeaders = getCorsHeaders(origin);
-
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders });
-    }
-
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    if (request.method === "GET" && url.pathname === "/api/health") {
-      return new Response(JSON.stringify({ ok: true, service: "my-agent" }), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json",
-          ...corsHeaders
-        }
-      });
+    if (url.pathname === "/api/health" && request.method === "GET") {
+      return Response.json({ ok: true, service: "my-agent" });
     }
 
-    if (request.method === "GET" && url.pathname === "/api/history") {
-      const sessionName = (url.searchParams.get("session") || "default").trim();
-      const id = env.ASSISTANT.idFromName(sessionName);
-      const stub = env.ASSISTANT.get(id);
+    const session = url.searchParams.get("session") || "default";
+    const id = env.ASSISTANT.idFromName(session);
+    const stub = env.ASSISTANT.get(id);
+
+    if (url.pathname === "/api/history" && request.method === "GET") {
       const history = await stub.getHistory();
-
-      return new Response(JSON.stringify({ ok: true, session: sessionName, history }), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json",
-          ...corsHeaders
-        }
-      });
+      return Response.json({ session, history });
     }
 
-    if (request.method === "POST" && url.pathname === "/api/ai") {
-      const rawBody: unknown = await request.json().catch(() => ({}));
-      const body = (typeof rawBody === "object" && rawBody !== null ? rawBody : {}) as AiRequestBody;
-      const prompt = (typeof body.prompt === "string" && body.prompt.trim()
-        ? body.prompt
-        : "What is the origin of the phrase 'Hello, World'?"
-      ).trim();
-      const sessionName = (typeof body.session === "string" && body.session.trim()
-        ? body.session
-        : "default"
-      ).trim();
-
-      const id = env.ASSISTANT.idFromName(sessionName);
-      const stub = env.ASSISTANT.get(id);
-      const reply = await stub.chat(prompt);
-
-      return new Response(JSON.stringify({ ok: true, session: sessionName, reply }), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json",
-          ...corsHeaders
-        }
-      });
-    }
-
-    return new Response(JSON.stringify({ error: "Not found" }), {
-      status: 404,
-      headers: {
-        "Content-Type": "application/json",
-        ...corsHeaders
+    if (url.pathname === "/api/ai" && request.method === "POST") {
+      let body: { session?: string; prompt?: string };
+      try {
+        body = (await request.json()) as { session?: string; prompt?: string };
+      } catch {
+        return Response.json({ error: "Invalid JSON body" }, { status: 400 });
       }
-    });
-  }
-} satisfies ExportedHandler<Env>;
+
+      const prompt = (body.prompt ?? "").trim();
+      if (!prompt) {
+        return Response.json({ error: "Missing prompt" }, { status: 400 });
+      }
+
+      const targetSession = (body.session ?? session).trim() || "default";
+      const targetStub = env.ASSISTANT.get(env.ASSISTANT.idFromName(targetSession));
+      const data = await targetStub.chat(prompt);
+
+      return Response.json({ session: targetSession, ...data });
+    }
+
+    return new Response("Not found", { status: 404 });
+  },
+};
