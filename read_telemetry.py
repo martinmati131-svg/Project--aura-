@@ -1,21 +1,24 @@
-import argparse
+import hmac
 import json
-import random
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
-    import serial
+    import serial  # type: ignore
 except ImportError:
     serial = None
 
-state_lock = threading.Lock()
-estop_engaged = False
-position_steps = 0
-serial_handle = None
+HOST = os.environ.get("AURA_BRIDGE_HOST", "127.0.0.1")
+PORT = int(os.environ.get("AURA_BRIDGE_PORT", "8000"))
+SERIAL_PORT = os.environ.get("AURA_SERIAL_PORT", "/dev/ttyUSB0")
+BAUD_RATE = int(os.environ.get("AURA_BAUD_RATE", "115200"))
+API_TOKEN = os.environ.get("AURA_API_TOKEN", "")
+ALLOWED_COMMANDS = {"calibrate", "jog", "estop"}
 
-latest_packet = {
+STATE_LOCK = threading.Lock()
+LATEST_TELEMETRY = {
     "temp": 44.2,
     "v": 5.08,
     "cpu": 38,
@@ -26,168 +29,163 @@ latest_packet = {
 }
 
 
-def dispatch_command(raw_line: str) -> dict:
-    global estop_engaged, position_steps
+def update_telemetry_from_line(line: str) -> None:
+    line = line.strip()
+    if not line.startswith("{"):
+        return
+    try:
+        parsed = json.loads(line)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(parsed, dict):
+        return
 
-    line = raw_line.strip()
-    if not line:
-        return {"ok": False, "error": "Empty command"}
-
-    with state_lock:
-        ser = serial_handle
-        if ser is not None and ser.is_open:
-            ser.write((line + "\n").encode("utf-8"))
-            ser.flush()
-
-        try:
-            msg = json.loads(line)
-            cmd = msg.get("cmd")
-        except json.JSONDecodeError:
-            return {"ok": True, "ack": f"RAW_SENT: {line}"}
-
-        if cmd == "estop":
-            estop_engaged = True
-            latest_packet["estop"] = True
-            return {"ok": True, "ack": "ACK: ESTOP_LOCKED"}
-
-        if cmd == "calibrate":
-            estop_engaged = False
-            position_steps = 0
-            latest_packet["estop"] = False
-            latest_packet["pos_steps"] = 0
-            return {"ok": True, "ack": "ACK: CAL_ZEROED"}
-
-        if cmd == "jog":
-            if estop_engaged:
-                return {"ok": False, "ack": "ERR: ESTOP_ACTIVE"}
-            direction = msg.get("dir", "fwd")
-            steps = abs(int(msg.get("steps", 0)))
-            delta = steps if direction == "fwd" else -steps
-            position_steps += delta
-            latest_packet["pos_steps"] = position_steps
-            return {"ok": True, "ack": f"ACK: JOG {direction} {steps} -> pos={position_steps}"}
-
-        return {"ok": True, "ack": f"ACK: CMD_{cmd or 'UNKNOWN'}"}
+    with STATE_LOCK:
+        for key in ("temp", "v", "cpu", "inf_ms", "dist", "estop", "pos_steps"):
+            if key in parsed:
+                LATEST_TELEMETRY[key] = parsed[key]
 
 
-def sensor_worker(port: str, baud: int, simulate: bool):
-    global serial_handle
+def sensor_worker() -> None:
+    if serial is None:
+        return
 
-    if not simulate:
-        if serial is None:
-            raise RuntimeError("pyserial not installed. Run with --simulate or install pyserial.")
-        ser = serial.Serial(port, baud, timeout=1)
-        with state_lock:
-            serial_handle = ser
-        print(f"[SERIAL] Listening on {port} @ {baud} baud", flush=True)
-    else:
-        ser = None
-        print("[SIM] Emitting synthetic telemetry packets...", flush=True)
-
+    logged_missing = False
     while True:
-        if simulate:
-            packet = {
-                "temp": round(43.0 + random.uniform(0, 4.5), 1),
-                "v": round(5.02 + random.uniform(0, 0.14), 2),
-                "cpu": random.randint(32, 60),
-                "inf_ms": round(12.5 + random.uniform(0, 5.2), 1),
-                "dist": round(80.0 + random.uniform(-25.0, 45.0), 1),
-            }
-            with state_lock:
-                latest_packet.update(packet)
-                snapshot = dict(latest_packet)
-            print(json.dumps(snapshot), flush=True)
-            time.sleep(0.5)
-        else:
-            raw = ser.readline().decode("utf-8", errors="ignore").strip()
-            if not raw:
-                continue
-            try:
-                data = json.loads(raw)
-                with state_lock:
-                    latest_packet.update({
-                        "temp": float(data.get("temp", latest_packet["temp"])),
-                        "v": float(data.get("v", latest_packet["v"])),
-                        "cpu": int(data.get("cpu", latest_packet["cpu"])),
-                        "inf_ms": float(data.get("inf_ms", latest_packet["inf_ms"])),
-                        "dist": float(data.get("dist", latest_packet["dist"])),
-                    })
-                    snapshot = dict(latest_packet)
-                print(json.dumps(snapshot), flush=True)
-            except json.JSONDecodeError:
-                print(f"[RAW] {raw}", flush=True)
+        try:
+            with serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1) as ser:
+                logged_missing = False
+                while True:
+                    raw = ser.readline()
+                    if raw:
+                        update_telemetry_from_line(raw.decode("utf-8", errors="ignore"))
+        except Exception as exc:
+            if not logged_missing:
+                print(f"[SERIAL] Waiting for {SERIAL_PORT}: {exc}", flush=True)
+                logged_missing = True
+            time.sleep(3.0)
 
 
-class TelemetryHandler(BaseHTTPRequestHandler):
-    def do_OPTIONS(self):
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+class AuraBridgeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+    def _is_authorized(self) -> bool:
+        if not API_TOKEN:
+            return False
+        auth = self.headers.get("Authorization", "")
+        parts = auth.split(" ", 1)
+        if len(parts) != 2 or parts[0].lower() != "bearer":
+            return False
+        return hmac.compare_digest(parts[1].strip(), API_TOKEN)
+
+    def _send_json(self, status: int, payload: dict, extra_headers: dict | None = None) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
+        self.wfile.write(body)
 
-    def do_GET(self):
-        if self.path == "/stream":
+    def do_GET(self) -> None:
+        path = self.path.split("?", 1)[0]
+
+        if path == "/health":
+            self._send_json(200, {"ok": True, "service": "aura-bridge"})
+            return
+
+        if path == "/telemetry":
+            with STATE_LOCK:
+                snapshot = dict(LATEST_TELEMETRY)
+            self._send_json(200, snapshot)
+            return
+
+        if path == "/stream":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Connection", "keep-alive")
             self.end_headers()
             try:
                 while True:
-                    with state_lock:
-                        payload = json.dumps(latest_packet)
-                    self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                    with STATE_LOCK:
+                        snapshot = dict(LATEST_TELEMETRY)
+                    frame = f"data: {json.dumps(snapshot)}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
                     self.wfile.flush()
-                    time.sleep(0.5)
+                    time.sleep(1.0)
             except (BrokenPipeError, ConnectionResetError):
-                pass
-        elif self.path == "/telemetry":
-            with state_lock:
-                payload = json.dumps(latest_packet).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            self.wfile.write(payload)
-        else:
-            self.send_response(404)
-            self.end_headers()
+                return
 
-    def do_POST(self):
-        if self.path == "/command":
-            length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(length).decode("utf-8", errors="ignore")
-            result = dispatch_command(body)
-            payload = json.dumps(result).encode("utf-8")
-            self.send_response(200 if result.get("ok") else 409)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            self.wfile.write(payload)
-        else:
-            self.send_response(404)
-            self.end_headers()
+        self._send_json(404, {"error": "Not found"})
 
-    def log_message(self, format, *args):
-        return
+    def do_POST(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path != "/command":
+            self._send_json(404, {"error": "Not found"})
+            return
+
+        if not API_TOKEN:
+            self._send_json(500, {"error": "AURA_API_TOKEN is not configured"})
+            return
+
+        if not self._is_authorized():
+            self._send_json(
+                401,
+                {"error": "Unauthorized"},
+                {"WWW-Authenticate": 'Bearer realm="aura-bridge"'},
+            )
+            return
+
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 65536:
+            self._send_json(400, {"error": "Invalid payload size"})
+            return
+
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid JSON"})
+            return
+
+        cmd = data.get("cmd")
+        if cmd not in ALLOWED_COMMANDS:
+            self._send_json(400, {"error": "Unsupported command"})
+            return
+
+        with STATE_LOCK:
+            if cmd == "calibrate":
+                LATEST_TELEMETRY["pos_steps"] = 0
+                LATEST_TELEMETRY["estop"] = False
+                ack = "ACK: CAL_ZEROED"
+            elif cmd == "jog":
+                direction = data.get("dir")
+                steps = data.get("steps")
+                if direction not in {"fwd", "rev"} or not isinstance(steps, int) or steps <= 0 or steps > 10000:
+                    self._send_json(400, {"error": "Invalid jog parameters"})
+                    return
+                delta = steps if direction == "fwd" else -steps
+                LATEST_TELEMETRY["pos_steps"] = int(LATEST_TELEMETRY["pos_steps"]) + delta
+                ack = f"ACK: JOG {direction} {steps} -> pos={LATEST_TELEMETRY['pos_steps']}"
+            else:  # "estop"
+                LATEST_TELEMETRY["estop"] = True
+                ack = "ACK: ESTOP_LOCKED"
+
+            snapshot = dict(LATEST_TELEMETRY)
+
+        self._send_json(200, {"ok": True, "ack": ack, "telemetry": snapshot})
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Aura Telemetry Bridge")
-    parser.add_argument("--port", default="/dev/ttyUSB0", help="Serial device path")
-    parser.add_argument("--baud", type=int, default=115200, help="Baud rate")
-    parser.add_argument("--http-port", type=int, default=8000, help="HTTP stream port")
-    parser.add_argument("--simulate", action="store_true", help="Emit synthetic JSON telemetry")
-    args = parser.parse_args()
-
-    t = threading.Thread(
-        target=sensor_worker,
-        args=(args.port, args.baud, args.simulate),
-        daemon=True,
-    )
-    t.start()
-
-    server = ThreadingHTTPServer(("0.0.0.0", args.http_port), TelemetryHandler)
-    print(f"[HTTP] SSE stream ready at http://localhost:{args.http_port}/stream", flush=True)
+    worker = threading.Thread(target=sensor_worker, name="sensor_worker", daemon=True)
+    worker.start()
+    server = ThreadingHTTPServer((HOST, PORT), AuraBridgeHandler)
+    print(f"[HTTP] AURA bridge listening on http://{HOST}:{PORT}", flush=True)
     server.serve_forever()
