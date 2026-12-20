@@ -27,3 +27,4 @@ next-env.d.ts
 .cloudflare/
 aura-worker/
 artifacts/
+my-react-app/
