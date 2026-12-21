@@ -11,14 +11,41 @@ import joblib
 
 
 def load_iris_rows():
-    # Built-in Fisher/Anderson Iris dataset (150 rows, 4 features, 3 classes)
-    # Kept self-contained so Termux runs without scipy/pandas/sklearn wheels.
-    from sklearn.datasets import load_iris  # type: ignore
-
-    data = load_iris()
-    X = [[float(v) for v in row] for row in data.data]
-    y = [int(v) for v in data.target]
-    return X, y, list(data.feature_names), list(data.target_names), "sklearn:iris"
+    # Self-contained Fisher/Anderson Iris sample (60 rows: 20/class, 4 features, 3 classes)
+    # Keeps Termux /api/models/train working without sklearn wheels.
+    feature_names = [
+        "sepal length (cm)",
+        "sepal width (cm)",
+        "petal length (cm)",
+        "petal width (cm)",
+    ]
+    class_names = ["setosa", "versicolor", "virginica"]
+    rows = [
+        (5.1, 3.5, 1.4, 0.2, 0), (4.9, 3.0, 1.4, 0.2, 0), (4.7, 3.2, 1.3, 0.2, 0),
+        (4.6, 3.1, 1.5, 0.2, 0), (5.0, 3.6, 1.4, 0.2, 0), (5.4, 3.9, 1.7, 0.4, 0),
+        (4.6, 3.4, 1.4, 0.3, 0), (5.0, 3.4, 1.5, 0.2, 0), (4.4, 2.9, 1.4, 0.2, 0),
+        (4.9, 3.1, 1.5, 0.1, 0), (5.4, 3.7, 1.5, 0.2, 0), (4.8, 3.4, 1.6, 0.2, 0),
+        (4.8, 3.0, 1.4, 0.1, 0), (4.3, 3.0, 1.1, 0.1, 0), (5.8, 4.0, 1.2, 0.2, 0),
+        (5.7, 4.4, 1.5, 0.4, 0), (5.4, 3.9, 1.3, 0.4, 0), (5.1, 3.5, 1.4, 0.3, 0),
+        (5.7, 3.8, 1.7, 0.3, 0), (5.1, 3.8, 1.5, 0.3, 0),
+        (7.0, 3.2, 4.7, 1.4, 1), (6.4, 3.2, 4.5, 1.5, 1), (6.9, 3.1, 4.9, 1.5, 1),
+        (5.5, 2.3, 4.0, 1.3, 1), (6.5, 2.8, 4.6, 1.5, 1), (5.7, 2.8, 4.5, 1.3, 1),
+        (6.3, 3.3, 4.7, 1.6, 1), (4.9, 2.4, 3.3, 1.0, 1), (6.6, 2.9, 4.6, 1.3, 1),
+        (5.2, 2.7, 3.9, 1.4, 1), (5.0, 2.0, 3.5, 1.0, 1), (5.9, 3.0, 4.2, 1.5, 1),
+        (6.0, 2.2, 4.0, 1.0, 1), (6.1, 2.9, 4.7, 1.4, 1), (5.6, 2.9, 3.6, 1.3, 1),
+        (6.7, 3.1, 4.4, 1.4, 1), (5.6, 3.0, 4.5, 1.5, 1), (5.8, 2.7, 4.1, 1.0, 1),
+        (6.2, 2.2, 4.5, 1.5, 1), (5.6, 2.5, 3.9, 1.1, 1),
+        (6.3, 3.3, 6.0, 2.5, 2), (5.8, 2.7, 5.1, 1.9, 2), (7.1, 3.0, 5.9, 2.1, 2),
+        (6.3, 2.9, 5.6, 1.8, 2), (6.5, 3.0, 5.8, 2.2, 2), (7.6, 3.0, 6.6, 2.1, 2),
+        (4.9, 2.5, 4.5, 1.7, 2), (7.3, 2.9, 6.3, 1.8, 2), (6.7, 2.5, 5.8, 1.8, 2),
+        (7.2, 3.6, 6.1, 2.5, 2), (6.5, 3.2, 5.1, 2.0, 2), (6.4, 2.7, 5.3, 1.9, 2),
+        (6.8, 3.0, 5.5, 2.1, 2), (5.7, 2.5, 5.0, 2.0, 2), (5.8, 2.8, 5.1, 2.4, 2),
+        (6.4, 3.2, 5.3, 2.3, 2), (6.5, 3.0, 5.5, 1.8, 2), (7.7, 3.8, 6.7, 2.2, 2),
+        (7.7, 2.6, 6.9, 2.3, 2), (6.0, 2.2, 5.0, 1.5, 2),
+    ]
+    X = [[r[0], r[1], r[2], r[3]] for r in rows]
+    y = [r[4] for r in rows]
+    return X, y, feature_names, class_names, "builtin:iris-60"
 
 
 def load_dataset(csv_path: str | None, target_col: str):
