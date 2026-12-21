@@ -1,49 +1,168 @@
 import argparse
+import csv
 import json
 import os
+import random
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
-import pandas as pd
-from sklearn.datasets import load_iris
-from sklearn.metrics import accuracy_score
-from sklearn.model_selection import train_test_split
-from sklearn.tree import DecisionTreeClassifier
+
+
+def load_iris_rows():
+    # Built-in Fisher/Anderson Iris dataset (150 rows, 4 features, 3 classes)
+    # Kept self-contained so Termux runs without scipy/pandas/sklearn wheels.
+    from sklearn.datasets import load_iris  # type: ignore
+
+    data = load_iris()
+    X = [[float(v) for v in row] for row in data.data]
+    y = [int(v) for v in data.target]
+    return X, y, list(data.feature_names), list(data.target_names), "sklearn:iris"
 
 
 def load_dataset(csv_path: str | None, target_col: str):
-    if csv_path:
-        df = pd.read_csv(csv_path)
-        if target_col not in df.columns:
+    if not csv_path:
+        try:
+            return load_iris_rows()
+        except Exception:
+            raise RuntimeError(
+                "Iris dataset requires --csv on this Python build (scikit-learn not installed)."
+            )
+
+    path = Path(csv_path)
+    with path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        if not reader.fieldnames or target_col not in reader.fieldnames:
             raise ValueError(f"Target column '{target_col}' not found in {csv_path}")
+        feature_names = [c for c in reader.fieldnames if c != target_col]
+        rows_X = []
+        raw_y = []
+        for row in reader:
+            rows_X.append([float(row[c]) for c in feature_names])
+            raw_y.append(str(row[target_col]))
 
-        X = df.drop(columns=[target_col])
-        y_raw = df[target_col]
-        feature_names = list(X.columns)
-
-        classes = sorted(y_raw.astype(str).unique().tolist())
-        label_to_idx = {name: i for i, name in enumerate(classes)}
-        y_encoded = [label_to_idx[str(v)] for v in y_raw]
-        return X, y_encoded, feature_names, classes, Path(csv_path).name
-
-    data = load_iris()
-    return (
-        data.data,
-        data.target.tolist(),
-        list(data.feature_names),
-        list(data.target_names),
-        "sklearn:iris",
-    )
+    class_names = sorted(set(raw_y))
+    label_to_idx = {name: i for i, name in enumerate(class_names)}
+    y = [label_to_idx[v] for v in raw_y]
+    return rows_X, y, feature_names, class_names, path.name
 
 
-def can_stratify(y, test_size: float) -> bool:
-    counts = pd.Series(y).value_counts()
-    if len(counts) < 2 or counts.min() < 2:
-        return False
-    n_test = int(len(y) * test_size)
-    return n_test >= len(counts)
+def gini(labels: list[int]) -> float:
+    n = len(labels)
+    if n == 0:
+        return 0.0
+    counts: dict[int, int] = {}
+    for v in labels:
+        counts[v] = counts.get(v, 0) + 1
+    imp = 1.0
+    for c in counts.values():
+        p = c / n
+        imp -= p * p
+    return imp
+
+
+class SimpleDecisionTree:
+    def __init__(self, max_depth: int = 3, min_samples_split: int = 2):
+        self.max_depth = max_depth
+        self.min_samples_split = min_samples_split
+        self.tree = None
+
+    def fit(self, X: list[list[float]], y: list[int]):
+        self.tree = self._build(X, y, depth=0)
+        return self
+
+    def _majority(self, y: list[int]) -> int:
+        counts: dict[int, int] = {}
+        for v in y:
+            counts[v] = counts.get(v, 0) + 1
+        return max(counts.items(), key=lambda kv: kv[1])[0]
+
+    def _build(self, X: list[list[float]], y: list[int], depth: int):
+        majority = self._majority(y)
+        if depth >= self.max_depth or len(y) < self.min_samples_split or gini(y) == 0.0:
+            return {"leaf": majority}
+
+        n_features = len(X[0]) if X else 0
+        best_gain = 0.0
+        best_split = None
+        parent_gini = gini(y)
+
+        for feat in range(n_features):
+            vals = sorted({row[feat] for row in X})
+            if len(vals) <= 1:
+                continue
+            thresholds = [(vals[i] + vals[i + 1]) / 2.0 for i in range(len(vals) - 1)]
+            for thresh in thresholds:
+                left_X, left_y, right_X, right_y = [], [], [], []
+                for row, label in zip(X, y):
+                    if row[feat] <= thresh:
+                        left_X.append(row)
+                        left_y.append(label)
+                    else:
+                        right_X.append(row)
+                        right_y.append(label)
+                if not left_y or not right_y:
+                    continue
+                n = len(y)
+                gain = parent_gini - (
+                    (len(left_y) / n) * gini(left_y) + (len(right_y) / n) * gini(right_y)
+                )
+                if gain > best_gain:
+                    best_gain = gain
+                    best_split = (feat, thresh, left_X, left_y, right_X, right_y)
+
+        if best_split is None or best_gain <= 0.0:
+            return {"leaf": majority}
+
+        feat, thresh, left_X, left_y, right_X, right_y = best_split
+        return {
+            "feature": feat,
+            "threshold": thresh,
+            "left": self._build(left_X, left_y, depth + 1),
+            "right": self._build(right_X, right_y, depth + 1),
+        }
+
+    def _predict_one(self, row: list[float]) -> int:
+        node = self.tree
+        while "leaf" not in node:
+            if row[node["feature"]] <= node["threshold"]:
+                node = node["left"]
+            else:
+                node = node["right"]
+        return int(node["leaf"])
+
+    def predict(self, X: list[list[float]]) -> list[int]:
+        return [self._predict_one(row) for row in X]
+
+
+def stratified_split(X, y, test_size: float, seed: int = 42):
+    rng = random.Random(seed)
+    by_class: dict[int, list[int]] = {}
+    for idx, label in enumerate(y):
+        by_class.setdefault(label, []).append(idx)
+
+    test_idx = []
+    train_idx = []
+    for idxs in by_class.values():
+        shuffled = idxs[:]
+        rng.shuffle(shuffled)
+        n_test = max(1, int(round(len(shuffled) * test_size))) if len(shuffled) > 1 else 0
+        n_test = min(n_test, len(shuffled) - 1) if len(shuffled) > 1 else 0
+        test_idx.extend(shuffled[:n_test])
+        train_idx.extend(shuffled[n_test:])
+
+    if not test_idx:
+        all_idx = list(range(len(y)))
+        rng.shuffle(all_idx)
+        cut = max(1, int(len(all_idx) * test_size))
+        test_idx, train_idx = all_idx[:cut], all_idx[cut:]
+
+    X_train = [X[i] for i in train_idx]
+    y_train = [y[i] for i in train_idx]
+    X_test = [X[i] for i in test_idx]
+    y_test = [y[i] for i in test_idx]
+    return X_train, X_test, y_train, y_test
 
 
 def atomic_joblib_dump(bundle: dict, target_path: Path) -> None:
@@ -78,14 +197,12 @@ def main():
     args = parser.parse_args()
 
     X, y, feature_names, class_names, dataset_name = load_dataset(args.csv, args.target)
-    stratify = y if can_stratify(y, args.test_size) else None
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=args.test_size, random_state=42, stratify=stratify
-    )
+    X_train, X_test, y_train, y_test = stratified_split(X, y, args.test_size)
 
-    model = DecisionTreeClassifier(max_depth=args.max_depth, random_state=42)
-    model.fit(X_train, y_train)
-    accuracy = float(accuracy_score(y_test, model.predict(X_test)))
+    model = SimpleDecisionTree(max_depth=args.max_depth).fit(X_train, y_train)
+    preds = model.predict(X_test)
+    correct = sum(1 for a, b in zip(preds, y_test) if a == b)
+    accuracy = correct / max(1, len(y_test))
 
     run_dir = args.out_dir / args.model_id
     model_path = run_dir / "model.joblib"
@@ -102,11 +219,7 @@ def main():
     )
 
     loaded = joblib.load(model_path)
-    sample_X = (
-        [[5.1, 3.5, 1.4, 0.2], [6.7, 3.0, 5.2, 2.3]]
-        if args.csv is None
-        else (X_test.iloc[:2] if hasattr(X_test, "iloc") else X_test[:2])
-    )
+    sample_X = X_test[:2] if len(X_test) >= 2 else X[:2]
     sample_preds = [int(p) for p in loaded["model"].predict(sample_X)]
     sample_labels = [
         class_names[i] if 0 <= i < len(class_names) else str(i) for i in sample_preds
@@ -114,7 +227,7 @@ def main():
 
     manifest = {
         "model_id": args.model_id,
-        "architecture": "DecisionTreeClassifier",
+        "architecture": "SimpleDecisionTree",
         "max_depth": args.max_depth,
         "dataset": dataset_name,
         "accuracy": round(accuracy, 4),
