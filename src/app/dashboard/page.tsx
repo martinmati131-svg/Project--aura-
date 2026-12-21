@@ -1,4 +1,5 @@
 import { CommandConsole } from "@/components/CommandConsole";
+import { ModelRegistryCard } from "@/components/ModelRegistryCard";
 import { SessionBadge } from "@/components/SessionBadge";
 import { XorCheckpointCard } from "@/components/XorCheckpointCard";
 
@@ -10,6 +11,7 @@ export default function DashboardPage() {
         <SessionBadge />
       </header>
       <CommandConsole />
+      <ModelRegistryCard />
       <XorCheckpointCard />
     </main>
   );
