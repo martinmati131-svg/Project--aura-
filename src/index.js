@@ -1,289 +1,227 @@
-// aura Worker — opt-in LoRA path. Default behaviour unchanged (glm-4.7-flash).
-// Includes 0002 wiring: PRAGMA foreign_keys = ON, usage_events, and teed stream persistence.
+// aura Worker - entry module (what CI deploys).
+// Routes: GET /health | POST /chat | GET /chat/:id | DELETE /chat/:id | cron */30
+import {
+  DEFAULT_MODEL,
+  LORA_MODEL,
+  LORA_NAME,
+  GATEWAY,
+  SYSTEM_PROMPT,
+  NL,
+  HISTORY_LIMIT,
+  MAX_CHARS,
+  cors,
+  json,
+  q,
+  authorized,
+  clampTokens,
+  clean,
+  fk,
+  logUsage,
+  saveAssistant,
+} from "./lib.js";
 
-const M = "@cf/zai-org/glm-4.7-flash";
-const LORA_MODEL = "@cf/mistral/mistral-7b-instruct-v0.2-lora";
-const LORA_NAME = "Aura-lora";
-const G = { id: "default" };
-const MAX_TOKENS = 2048;
-const MAX_IN = 40;
-const MAX_CHARS = 8000;
-
-const C = (r) => ({
-  "Access-Control-Allow-Origin": r.headers.get("Origin") || "*",
-  "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-});
-
-const J = (b, s, r) =>
-  new Response(JSON.stringify(b), {
-    status: s,
-    headers: { "Content-Type": "application/json", ...C(r) },
-  });
-
-const P = (e, s, ...a) => e.Aura_db.prepare(s).bind(...a);
-
-const clampTokens = (v) =>
-  Math.min(Math.max(1, Math.floor(Number(v) || 512)), MAX_TOKENS);
-
-const clean = (msgs) =>
-  (Array.isArray(msgs) ? msgs : [])
-    .filter(
-      (m) =>
-        m &&
-        (m.role === "user" || m.role === "assistant") &&
-        m.content != null
-    )
-    .slice(-MAX_IN)
-    .map((m) => ({
-      role: m.role,
-      content: String(m.content).slice(0, MAX_CHARS),
-    }));
-
-const eat = (st, chunk) => {
-  st.buf += chunk;
-  const lines = st.buf.split("\n");
-  st.buf = lines.pop() || "";
-  for (const line of lines) {
-    const t = line.trim();
-    if (!t.startsWith("data:")) continue;
-    const d = t.slice(5).trim();
-    if (!d || d === "[DONE]") continue;
-    try {
-      const j = JSON.parse(d);
-      const piece =
-        typeof j?.response === "string"
-          ? j.response
-          : typeof j?.choices?.[0]?.delta?.content === "string"
-          ? j.choices[0].delta.content
-          : "";
-      if (piece) st.text += piece;
-    } catch {}
-  }
-};
-
-async function fk(e) {
-  try {
-    await e.Aura_db.prepare("PRAGMA foreign_keys = ON").run();
-  } catch (err) {
-    console.error("pragma failed", err?.message || err);
-  }
-}
-
-async function logUsage(e, u) {
-  const pt = Math.max(0, Math.floor(Number(u.promptTokens) || 0));
-  const ct = Math.max(0, Math.floor(Number(u.completionTokens) || 0));
-  try {
-    await P(
-      e,
-      "INSERT INTO usage_events (user_id,conversation_id,message_id,model,prompt_tokens,completion_tokens,total_tokens,neurons) VALUES (?,?,?,?,?,?,?,?)",
-      u.userId ?? null,
-      u.conversationId ?? null,
-      u.messageId ?? null,
-      u.model,
-      pt,
-      ct,
-      pt + ct,
-      u.neurons ?? null
-    ).run();
-  } catch (err) {
-    console.error("usage log failed", err?.message || err);
-  }
-}
-
-async function saveAssistant(e, id, text, model) {
-  if (!text) return null;
-  const r = await P(
-    e,
-    "INSERT INTO messages (conversation_id,role,content,model) VALUES (?,?,?,?)",
-    id,
-    "assistant",
-    text,
-    model
-  ).run();
-  await P(
-    e,
-    "UPDATE conversations SET updated_at=unixepoch() WHERE id=?",
-    id
-  ).run();
-  return r?.meta?.last_row_id ?? null;
-}
-
-async function persistStream(st, env, id, model) {
+// Tee the SSE stream: the client gets bytes immediately, we accumulate the text
+// and persist message + usage once the stream ends.
+const tap = (env, ctx, id, model) => {
   const dec = new TextDecoder();
-  const state = { buf: "", text: "" };
-  try {
-    for await (const c of st) eat(state, dec.decode(c, { stream: true }));
-    eat(state, dec.decode() + "\n");
-  } catch (err) {
-    console.error("stream read failed", err?.message || err);
-    return;
-  }
-
-  try {
-    const mid = await saveAssistant(env, id, state.text, model);
-    await logUsage(env, {
-      conversationId: id,
-      messageId: mid,
-      model,
-      promptTokens: 0,
-      completionTokens: 0,
-    });
-  } catch (err) {
-    console.error("stream persist failed", err?.message || err);
-  }
-}
+  let buf = "";
+  let text = "";
+  let usage = null;
+  return new TransformStream({
+    transform(chunk, ctrl) {
+      ctrl.enqueue(chunk);
+      try {
+        buf += dec.decode(chunk, { stream: true });
+        const lines = buf.split(NL);
+        buf = lines.pop() || "";
+        for (const line of lines) {
+          const t = line.trim();
+          if (!t.startsWith("data:")) continue;
+          const payload = t.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          let evt;
+          try {
+            evt = JSON.parse(payload);
+          } catch {
+            continue;
+          }
+          if (typeof evt.response === "string") text += evt.response;
+          if (evt.usage) usage = evt.usage;
+        }
+      } catch (err) {
+        console.error("stream tap failed", err && err.message ? err.message : err);
+      }
+    },
+    flush() {
+      ctx.waitUntil((async () => {
+        const mid = await saveAssistant(env, id, text, model);
+        await logUsage(env, {
+          conversationId: id,
+          messageId: mid,
+          model,
+          promptTokens: usage ? usage.prompt_tokens : 0,
+          completionTokens: usage ? usage.completion_tokens : 0,
+        });
+      })());
+    },
+  });
+};
 
 export default {
   async fetch(req, env, ctx) {
     const p = new URL(req.url).pathname;
-
     if (req.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: C(req) });
+      return new Response(null, { status: 204, headers: cors(req, env) });
     }
-
     if (p === "/health") {
-      return J(
+      return json(
         {
           ok: true,
-          model: M,
+          model: DEFAULT_MODEL,
           lora_model: LORA_MODEL,
           lora: LORA_NAME,
-          gateway: G.id,
+          gateway: GATEWAY.id,
           db: "Aura_db",
+          auth: env.AURA_API_KEY ? "required" : "open",
         },
         200,
-        req
+        req,
+        env
       );
     }
-
-    if (p.startsWith("/chat/") && req.method === "GET") {
+    if (p.startsWith("/chat/") && (req.method === "GET" || req.method === "DELETE")) {
+      if (!authorized(req, env)) return json({ error: "unauthorized" }, 401, req, env);
       const id = p.slice(6);
-      const c = await P(
+      if (!id) return json({ error: "not found" }, 404, req, env);
+      if (req.method === "DELETE") {
+        await fk(env);
+        await q(env, "DELETE FROM conversations WHERE id=?", id).run();
+        return json({ deleted: id }, 200, req, env);
+      }
+      const c = await q(
         env,
-        "SELECT id,title,created_at FROM conversations WHERE id=?",
+        "SELECT id,title,created_at,updated_at FROM conversations WHERE id=?",
         id
       ).first();
-      if (!c) return J({ error: "not found" }, 404, req);
-      const { results } = await P(
+      if (!c) return json({ error: "not found" }, 404, req, env);
+      const { results } = await q(
         env,
-        "SELECT role,content,created_at FROM messages WHERE conversation_id=? ORDER BY id",
+        "SELECT role,content,model,created_at FROM messages WHERE conversation_id=? ORDER BY id",
         id
       ).all();
-      return J({ conversation: c, messages: results || [] }, 200, req);
+      return json({ conversation: c, messages: results || [] }, 200, req, env);
     }
+    if (p !== "/chat") return json({ error: "not found" }, 404, req, env);
+    if (req.method !== "POST") return json({ error: "method not allowed" }, 405, req, env);
+    if (!authorized(req, env)) return json({ error: "unauthorized" }, 401, req, env);
 
-    if (p !== "/chat") return J({ error: "not found" }, 404, req);
-    if (req.method !== "POST") return J({ error: "method not allowed" }, 405, req);
-
-    let b;
+    let body;
     try {
-      b = await req.json();
+      body = await req.json();
     } catch {
-      return J({ error: "invalid json" }, 400, req);
+      return json({ error: "invalid json" }, 400, req, env);
     }
+    const incoming =
+      clean(body && body.messages) ||
+      (body && typeof body.prompt === "string" && body.prompt.trim()
+        ? [{ role: "user", content: String(body.prompt).slice(0, MAX_CHARS) }]
+        : null);
+    if (!incoming) return json({ error: "provide prompt or messages" }, 400, req, env);
 
-    const raw =
-      Array.isArray(b?.messages) && b.messages.length
-        ? b.messages
-        : typeof b?.prompt === "string" && b.prompt.trim()
-        ? [{ role: "user", content: b.prompt }]
-        : null;
-    const inc = raw ? clean(raw) : null;
-    if (!inc || !inc.length) {
-      return J({ error: "provide prompt or messages" }, 400, req);
-    }
-
-    const useLora = b?.lora === true;
-    const model = useLora ? LORA_MODEL : M;
-
+    const useLora = body && body.lora === true;
+    const model = useLora ? LORA_MODEL : DEFAULT_MODEL;
     try {
       await fk(env);
       const id =
-        (typeof b?.conversation_id === "string" && b.conversation_id) ||
+        (body && typeof body.conversation_id === "string" && body.conversation_id) ||
         crypto.randomUUID();
-
-      if (!b?.conversation_id) {
-        const u = inc.find((m) => m.role === "user");
-        await P(
+      if (!(body && body.conversation_id)) {
+        const first = incoming.find((m) => m.role === "user");
+        await q(
           env,
           "INSERT INTO conversations (id,title) VALUES (?,?)",
           id,
-          String(u?.content || "chat").slice(0, 60)
+          String((first && first.content) || "chat").slice(0, 60)
         ).run();
       }
-
-      const { results } = await P(
+      const { results } = await q(
         env,
-        "SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 40",
-        id
+        "SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?",
+        id,
+        HISTORY_LIMIT
       ).all();
-      const h = (results || []).reverse();
-
-      const lu = [...inc].reverse().find((m) => m.role === "user");
-      if (lu) {
-        await P(
+      const history = (results || []).reverse();
+      const lastUser = [...incoming].reverse().find((m) => m.role === "user");
+      if (lastUser) {
+        await q(
           env,
           "INSERT INTO messages (conversation_id,role,content) VALUES (?,?,?)",
           id,
           "user",
-          String(lu.content)
+          lastUser.content
         ).run();
       }
-
-      const aiOpts = { gateway: G };
       const input = {
-        messages: [
-          { role: "system", content: "You are Aura, a helpful assistant." },
-          ...h,
-          ...inc,
-        ],
-        max_tokens: clampTokens(b.max_tokens),
-        ...(useLora ? { lora: LORA_NAME } : {}),
+        messages: [{ role: "system", content: SYSTEM_PROMPT }, ...history, ...incoming],
+        max_tokens: clampTokens(body && body.max_tokens),
       };
-
-      if (b.stream) {
-        const st = await env.AI.run(model, { ...input, stream: true }, aiOpts);
-        const [toClient, toLog] = st.tee();
-        ctx.waitUntil(persistStream(toLog, env, id, model));
-        return new Response(toClient, {
+      if (useLora) input.lora = LORA_NAME;
+      if (body && body.stream) {
+        const st = await env.AI.run(model, { ...input, stream: true }, { gateway: GATEWAY });
+        return new Response(st.pipeThrough(tap(env, ctx, id, model)), {
           headers: {
             "Content-Type": "text/event-stream",
             "Cache-Control": "no-store",
             "X-Conversation-Id": id,
             "X-Model": model,
-            ...C(req),
+            ...cors(req, env),
           },
         });
       }
-
-      const r2 = await env.AI.run(model, input, aiOpts);
-      const tx = String(r2?.response ?? r2?.choices?.[0]?.message?.content ?? "");
-      const mid = await saveAssistant(env, id, tx, model);
-      await logUsage(env, {
-        conversationId: id,
-        messageId: mid,
-        model,
-        promptTokens: r2?.usage?.prompt_tokens,
-        completionTokens: r2?.usage?.completion_tokens,
-      });
-
-      return J(
-        {
-          conversation_id: id,
+      const out = await env.AI.run(model, input, { gateway: GATEWAY });
+      const text = String((out && out.response) || "");
+      const mid = await saveAssistant(env, id, text, model);
+      const u = (out && out.usage) || {};
+      ctx.waitUntil(
+        logUsage(env, {
+          conversationId: id,
+          messageId: mid,
           model,
-          lora: useLora ? LORA_NAME : null,
-          response: tx,
-        },
+          promptTokens: u.prompt_tokens,
+          completionTokens: u.completion_tokens,
+        })
+      );
+      return json(
+        { conversation_id: id, model, lora: useLora ? LORA_NAME : null, response: text },
         200,
-        req
+        req,
+        env
       );
-    } catch (e) {
-      return J(
-        { error: "request failed", detail: String(e?.message || e) },
-        502,
-        req
-      );
+    } catch (err) {
+      console.error("chat failed", err && err.message ? err.message : err);
+      return json({ error: "request failed" }, 502, req, env);
     }
+  },
+  // Keeps the */30 trigger healthy and records a heartbeat.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil((async () => {
+      try {
+        const c = await q(env, "SELECT count(*) AS n FROM conversations").first();
+        const m = await q(env, "SELECT count(*) AS n FROM messages").first();
+        const u = await q(env, "SELECT count(*) AS n FROM usage_events").first();
+        console.log(
+          JSON.stringify({
+            event: "cron",
+            cron: event.cron,
+            scheduledTime: event.scheduledTime,
+            conversations: (c && c.n) || 0,
+            messages: (m && m.n) || 0,
+            usage_events: (u && u.n) || 0,
+          })
+        );
+      } catch (err) {
+        console.error("cron failed", err && err.message ? err.message : err);
+      }
+    })());
   },
 };
