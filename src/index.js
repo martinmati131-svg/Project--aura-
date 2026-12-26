@@ -1,5 +1,5 @@
-// aura Worker - entry module (what CI deploys).
-// Routes: GET /health | POST /chat | GET /chat/:id | DELETE /chat/:id | cron */30
+// aura Worker - entry module.
+// Routes: GET /health | POST /chat | GET /chat/:id | DELETE /chat/:id
 import {
   DEFAULT_MODEL,
   LORA_MODEL,
@@ -18,15 +18,15 @@ import {
   fk,
   logUsage,
   saveAssistant,
+  estimateTokens,
 } from "./lib.js";
 
 // Tee the SSE stream: the client gets bytes immediately, we accumulate the text
 // and persist message + usage once the stream ends.
-const tap = (env, ctx, id, model) => {
+const tap = (env, ctx, id, model, promptText) => {
   const dec = new TextDecoder();
-  let buf = "";
-  let text = "";
-  let usage = null;
+  let buf = "", text = "", usage = null;
+
   return new TransformStream({
     transform(chunk, ctrl) {
       ctrl.enqueue(chunk);
@@ -37,15 +37,18 @@ const tap = (env, ctx, id, model) => {
         for (const line of lines) {
           const t = line.trim();
           if (!t.startsWith("data:")) continue;
-          const payload = t.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
+          const p = t.slice(5).trim();
+          if (!p || p === "[DONE]") continue;
           let evt;
           try {
-            evt = JSON.parse(payload);
+            evt = JSON.parse(p);
           } catch {
             continue;
           }
           if (typeof evt.response === "string") text += evt.response;
+          else if (typeof evt.choices?.[0]?.delta?.content === "string") {
+            text += evt.choices[0].delta.content;
+          }
           if (evt.usage) usage = evt.usage;
         }
       } catch (err) {
@@ -53,16 +56,26 @@ const tap = (env, ctx, id, model) => {
       }
     },
     flush() {
-      ctx.waitUntil((async () => {
-        const mid = await saveAssistant(env, id, text, model);
-        await logUsage(env, {
-          conversationId: id,
-          messageId: mid,
-          model,
-          promptTokens: usage ? usage.prompt_tokens : 0,
-          completionTokens: usage ? usage.completion_tokens : 0,
-        });
-      })());
+      ctx.waitUntil(
+        (async () => {
+          const mid = await saveAssistant(env, id, text, model);
+          const promptTokens =
+            usage && Number.isFinite(Number(usage.prompt_tokens))
+              ? Number(usage.prompt_tokens)
+              : estimateTokens(promptText);
+          const completionTokens =
+            usage && Number.isFinite(Number(usage.completion_tokens))
+              ? Number(usage.completion_tokens)
+              : estimateTokens(text);
+          await logUsage(env, {
+            conversationId: id,
+            messageId: mid,
+            model,
+            promptTokens,
+            completionTokens,
+          });
+        })()
+      );
     },
   });
 };
@@ -70,9 +83,11 @@ const tap = (env, ctx, id, model) => {
 export default {
   async fetch(req, env, ctx) {
     const p = new URL(req.url).pathname;
+
     if (req.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors(req, env) });
     }
+
     if (p === "/health") {
       return json(
         {
@@ -89,6 +104,7 @@ export default {
         env
       );
     }
+
     if (p.startsWith("/chat/") && (req.method === "GET" || req.method === "DELETE")) {
       if (!authorized(req, env)) return json({ error: "unauthorized" }, 401, req, env);
       const id = p.slice(6);
@@ -111,6 +127,7 @@ export default {
       ).all();
       return json({ conversation: c, messages: results || [] }, 200, req, env);
     }
+
     if (p !== "/chat") return json({ error: "not found" }, 404, req, env);
     if (req.method !== "POST") return json({ error: "method not allowed" }, 405, req, env);
     if (!authorized(req, env)) return json({ error: "unauthorized" }, 401, req, env);
@@ -121,6 +138,7 @@ export default {
     } catch {
       return json({ error: "invalid json" }, 400, req, env);
     }
+
     const incoming =
       clean(body && body.messages) ||
       (body && typeof body.prompt === "string" && body.prompt.trim()
@@ -130,11 +148,13 @@ export default {
 
     const useLora = body && body.lora === true;
     const model = useLora ? LORA_MODEL : DEFAULT_MODEL;
+
     try {
       await fk(env);
       const id =
         (body && typeof body.conversation_id === "string" && body.conversation_id) ||
         crypto.randomUUID();
+
       if (!(body && body.conversation_id)) {
         const first = incoming.find((m) => m.role === "user");
         await q(
@@ -144,6 +164,7 @@ export default {
           String((first && first.content) || "chat").slice(0, 60)
         ).run();
       }
+
       const { results } = await q(
         env,
         "SELECT role,content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?",
@@ -151,6 +172,7 @@ export default {
         HISTORY_LIMIT
       ).all();
       const history = (results || []).reverse();
+
       const lastUser = [...incoming].reverse().find((m) => m.role === "user");
       if (lastUser) {
         await q(
@@ -161,14 +183,22 @@ export default {
           lastUser.content
         ).run();
       }
+
+      const contextMessages = [
+        { role: "system", content: SYSTEM_PROMPT },
+        ...history,
+        ...incoming,
+      ];
+      const promptText = contextMessages.map((m) => m.content).join("\n");
       const input = {
-        messages: [{ role: "system", content: SYSTEM_PROMPT }, ...history, ...incoming],
+        messages: contextMessages,
         max_tokens: clampTokens(body && body.max_tokens),
       };
       if (useLora) input.lora = LORA_NAME;
+
       if (body && body.stream) {
         const st = await env.AI.run(model, { ...input, stream: true }, { gateway: GATEWAY });
-        return new Response(st.pipeThrough(tap(env, ctx, id, model)), {
+        return new Response(st.pipeThrough(tap(env, ctx, id, model, promptText)), {
           headers: {
             "Content-Type": "text/event-stream",
             "Cache-Control": "no-store",
@@ -178,8 +208,9 @@ export default {
           },
         });
       }
+
       const out = await env.AI.run(model, input, { gateway: GATEWAY });
-      const text = String((out && out.response) || "");
+      const text = String((out && out.response) || out?.choices?.[0]?.message?.content || "");
       const mid = await saveAssistant(env, id, text, model);
       const u = (out && out.usage) || {};
       ctx.waitUntil(
@@ -187,10 +218,15 @@ export default {
           conversationId: id,
           messageId: mid,
           model,
-          promptTokens: u.prompt_tokens,
-          completionTokens: u.completion_tokens,
+          promptTokens: Number.isFinite(Number(u.prompt_tokens))
+            ? Number(u.prompt_tokens)
+            : estimateTokens(promptText),
+          completionTokens: Number.isFinite(Number(u.completion_tokens))
+            ? Number(u.completion_tokens)
+            : estimateTokens(text),
         })
       );
+
       return json(
         { conversation_id: id, model, lora: useLora ? LORA_NAME : null, response: text },
         200,
@@ -201,27 +237,5 @@ export default {
       console.error("chat failed", err && err.message ? err.message : err);
       return json({ error: "request failed" }, 502, req, env);
     }
-  },
-  // Keeps the */30 trigger healthy and records a heartbeat.
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil((async () => {
-      try {
-        const c = await q(env, "SELECT count(*) AS n FROM conversations").first();
-        const m = await q(env, "SELECT count(*) AS n FROM messages").first();
-        const u = await q(env, "SELECT count(*) AS n FROM usage_events").first();
-        console.log(
-          JSON.stringify({
-            event: "cron",
-            cron: event.cron,
-            scheduledTime: event.scheduledTime,
-            conversations: (c && c.n) || 0,
-            messages: (m && m.n) || 0,
-            usage_events: (u && u.n) || 0,
-          })
-        );
-      } catch (err) {
-        console.error("cron failed", err && err.message ? err.message : err);
-      }
-    })());
   },
 };

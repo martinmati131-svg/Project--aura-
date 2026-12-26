@@ -128,3 +128,5 @@ export const saveAssistant = async (env, id, text, model) => {
   await q(env, "UPDATE conversations SET updated_at=unixepoch() WHERE id=?", id).run();
   return r && r.meta ? r.meta.last_row_id : null;
 };
+
+export const estimateTokens = (text) => Math.ceil(String(text || "").length / 4);
