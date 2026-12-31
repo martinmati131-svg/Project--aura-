@@ -49,7 +49,7 @@ const authorized = (req, env) => {
 
 const extractChunkText = (obj) => {
   if (!obj || typeof obj !== "object") return "";
-  if (typeof obj.response === "string") return obj.response;
+  if (typeof obj.response === "string" && obj.response) return obj.response;
   if (typeof obj.output_text === "string") return obj.output_text;
   const deltaObj = obj?.choices?.[0]?.delta;
   if (deltaObj && typeof deltaObj === "object") {
