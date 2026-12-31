@@ -105,6 +105,18 @@ const handler = {
       );
     }
 
+    if (p === "/conversations" && req.method === "GET") {
+      if (!authorized(req, env)) return json({ error: "unauthorized" }, 401, req, env);
+      const userId = env.AURA_OWNER_USER_ID || req.headers.get("X-User-Id");
+      if (!userId) return json({ error: "unauthorized" }, 401, req, env);
+      const { results } = await q(
+        env,
+        "SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 20",
+        userId
+      ).all();
+      return json({ conversations: results || [] }, 200, req, env);
+    }
+
     if (p.startsWith("/chat/") && (req.method === "GET" || req.method === "DELETE")) {
       if (!authorized(req, env)) return json({ error: "unauthorized" }, 401, req, env);
       const id = p.slice(6);

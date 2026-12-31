@@ -115,8 +115,10 @@ export const logUsage = async (env, u) => {
   }
 };
 
-export const saveAssistant = async (env, id, text, model) => {
-  if (!text) return null;
+export const saveAssistant = async (env, id, text, model, userId) => {
+  if (!text || !id || !userId) return null;
+  const owned = await getOwnedConversation(env, q, id, userId);
+  if (!owned) return null;
   const r = await q(
     env,
     "INSERT INTO messages (conversation_id,role,content,model) VALUES (?,?,?,?)",
@@ -125,8 +127,23 @@ export const saveAssistant = async (env, id, text, model) => {
     text,
     model
   ).run();
-  await q(env, "UPDATE conversations SET updated_at=unixepoch() WHERE id=?", id).run();
+  await q(
+    env,
+    "UPDATE conversations SET updated_at=unixepoch() WHERE id=? AND user_id=?",
+    id,
+    userId
+  ).run();
   return r && r.meta ? r.meta.last_row_id : null;
 };
 
 export const estimateTokens = (text) => Math.ceil(String(text || "").length / 4);
+
+export async function getOwnedConversation(env, q, convId, userId) {
+  if (!convId || !userId) return null;
+  return q(
+    env,
+    "SELECT id, title, created_at, updated_at, user_id FROM conversations WHERE id=? AND user_id=?",
+    convId,
+    userId
+  ).first();
+}
