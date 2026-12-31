@@ -1,0 +1,4 @@
+
+[[routes]]
+pattern = "aura.powerdreams.top"
+custom_domain = true
