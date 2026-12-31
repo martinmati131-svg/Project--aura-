@@ -132,13 +132,13 @@ const handler = {
       const c = await q(
         env,
         "SELECT id, title, created_at, updated_at FROM conversations WHERE id=? AND user_id=?",
-        id
+        id, userId
       ).first();
       if (!c) return json({ error: "not found" }, 404, req, env);
       const { results } = await q(
         env,
         "SELECT m.role, m.content, m.model, m.created_at FROM messages m INNER JOIN conversations c ON c.id = m.conversation_id WHERE m.conversation_id=? AND c.user_id=? ORDER BY id",
-        id
+        id, userId
       ).all();
       return json({ conversation: c, messages: results || [] }, 200, req, env);
     }
