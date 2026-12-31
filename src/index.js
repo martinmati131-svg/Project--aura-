@@ -123,7 +123,8 @@ const handler = {
       if (!id) return json({ error: "not found" }, 404, req, env);
       if (req.method === "DELETE") {
         await fk(env);
-        await q(env, "DELETE FROM conversations WHERE id=?", id).run();
+        const deleted = await q(env, "DELETE FROM conversations WHERE id=? AND user_id=?", id, userId).run();
+      if (!deleted?.meta?.changes) return json({ error: "not found" }, 404, req, env);
         return json({ deleted: id }, 200, req, env);
       }
       const c = await q(
@@ -171,7 +172,7 @@ const handler = {
         const first = incoming.find((m) => m.role === "user");
         await q(
           env,
-          "INSERT INTO conversations (id,title) VALUES (?,?)",
+          "INSERT INTO conversations (id,title,user_id) VALUES (?,?,?)",
           id,
           String((first && first.content) || "chat").slice(0, 60)
         ).run();
