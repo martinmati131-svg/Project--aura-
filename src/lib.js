@@ -15,8 +15,8 @@ export const HISTORY_LIMIT = 40;
 const DEFAULT_ORIGINS = [
   "https://aura.powerdreams.top",
   "https://powerdreams.top",
+  "https://chat.powerdreams.top",
   "https://www.powerdreams.top",
-  "https://aura-d9t.pages.dev",
   "https://aura.martinmati131.workers.dev",
   "http://localhost:8788",
   "http://127.0.0.1:8788",
