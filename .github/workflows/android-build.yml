@@ -32,10 +32,10 @@ jobs:
           if [ -f "$TARGET" ] && ! grep -q "cdvPluginPostBuildExtras" "$TARGET"; then
             cat << 'EOF' >> "$TARGET"
 
-ext {
-    cdvPluginPostBuildExtras = []
-}
-EOF
+          ext {
+            cdvPluginPostBuildExtras = []
+          }
+          EOF
           fi
       - name: Set up JDK 17
         uses: actions/setup-java@v5
