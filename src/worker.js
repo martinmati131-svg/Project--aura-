@@ -51,10 +51,23 @@ const extractChunkText = (obj) => {
   if (!obj || typeof obj !== "object") return "";
   if (typeof obj.response === "string") return obj.response;
   if (typeof obj.output_text === "string") return obj.output_text;
-  const delta = obj?.choices?.[0]?.delta?.content;
-  if (typeof delta === "string") return delta;
-  const msg = obj?.choices?.[0]?.message?.content;
-  return typeof msg === "string" ? msg : "";
+  const deltaObj = obj?.choices?.[0]?.delta;
+  if (deltaObj && typeof deltaObj === "object") {
+    if (typeof deltaObj.content === "string" && deltaObj.content) return deltaObj.content;
+    if (typeof deltaObj.reasoning_content === "string" && deltaObj.reasoning_content) {
+      return deltaObj.reasoning_content;
+    }
+    if (typeof deltaObj.reasoning === "string" && deltaObj.reasoning) return deltaObj.reasoning;
+  }
+  const msgObj = obj?.choices?.[0]?.message;
+  if (msgObj && typeof msgObj === "object") {
+    if (typeof msgObj.content === "string" && msgObj.content) return msgObj.content;
+    if (typeof msgObj.reasoning_content === "string" && msgObj.reasoning_content) {
+      return msgObj.reasoning_content;
+    }
+    if (typeof msgObj.reasoning === "string" && msgObj.reasoning) return msgObj.reasoning;
+  }
+  return "";
 };
 
 const sseText = (raw) =>
