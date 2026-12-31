@@ -45,7 +45,14 @@ export function ModelRegistryCard() {
   }, []);
 
   useEffect(() => {
-    void loadModels();
+    let active = true;
+    (async () => {
+      await loadModels();
+      if (!active) return;
+    })();
+    return () => {
+      active = false;
+    };
   }, [loadModels]);
 
   const handleTrain = async () => {
