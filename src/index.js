@@ -80,7 +80,7 @@ const tap = (env, ctx, id, model, promptText) => {
   });
 };
 
-export default {
+const handler = {
   async fetch(req, env, ctx) {
     const p = new URL(req.url).pathname;
 
@@ -239,3 +239,5 @@ export default {
     }
   },
 };
+
+export default handler;

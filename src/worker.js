@@ -81,7 +81,7 @@ const extractCompletionText = (res) => {
   return "";
 };
 
-export default {
+const worker = {
   async fetch(req, env, ctx) {
     const { pathname } = new URL(req.url);
     if (req.method === "OPTIONS") {
@@ -275,3 +275,5 @@ export default {
     }
   },
 };
+
+export default worker;
