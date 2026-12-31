@@ -26,6 +26,17 @@ jobs:
       - name: Sync Capacitor Android
         run: npx cap sync android
 
+      - name: Guard Capacitor Cordova post-build extras
+        run: |
+          TARGET="android/capacitor-cordova-android-plugins/build.gradle"
+          if [ -f "$TARGET" ] && ! grep -q "cdvPluginPostBuildExtras" "$TARGET"; then
+            cat << 'EOF' >> "$TARGET"
+
+ext {
+    cdvPluginPostBuildExtras = []
+}
+EOF
+          fi
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
