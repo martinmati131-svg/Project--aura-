@@ -119,6 +119,8 @@ const handler = {
 
     if (p.startsWith("/chat/") && (req.method === "GET" || req.method === "DELETE")) {
       if (!authorized(req, env)) return json({ error: "unauthorized" }, 401, req, env);
+      const userId = env.AURA_OWNER_USER_ID || req.headers.get("X-User-Id");
+      if (!userId) return json({ error: "unauthorized" }, 401, req, env);
       const id = p.slice(6);
       if (!id) return json({ error: "not found" }, 404, req, env);
       if (req.method === "DELETE") {
@@ -174,7 +176,8 @@ const handler = {
           env,
           "INSERT INTO conversations (id,title,user_id) VALUES (?,?,?)",
           id,
-          String((first && first.content) || "chat").slice(0, 60)
+          String((first && first.content) || "chat").slice(0, 60),
+          userId
         ).run();
       }
 
