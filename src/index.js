@@ -21,6 +21,7 @@ import {
   estimateTokens,
 } from "./lib.js";
 
+import { handleGetTelemetrySummary } from "./dashboard.js";
 // Tee the SSE stream: the client gets bytes immediately, we accumulate the text
 // and persist message + usage once the stream ends.
 const tap = (env, ctx, id, model, promptText) => {
@@ -115,6 +116,9 @@ const handler = {
         userId
       ).all();
       return json({ conversations: results || [] }, 200, req, env);
+    }
+    if (p === "/telemetry/summary" && req.method === "GET") {
+      return handleGetTelemetrySummary(req, env);
     }
 
     if (p.startsWith("/chat/") && (req.method === "GET" || req.method === "DELETE")) {

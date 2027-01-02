@@ -1,5 +1,7 @@
+import { json, q } from "./lib.js";
+
 export async function logTelemetry(env, { endpoint, statusCode, latencyMs, errorCode = null, origin = null }) {
-  if (!env.DB) return;
+  if (!env?.DB) return;
   try {
     await env.DB.prepare(
       `INSERT INTO telemetry_events (endpoint, status_code, latency_ms, error_code, origin, created_at)
@@ -12,32 +14,9 @@ export async function logTelemetry(env, { endpoint, statusCode, latencyMs, error
   }
 }
 
-export async function handleGetConversations(env, corsHeaders) {
-  if (!env.DB) {
-    return new Response(JSON.stringify({ error: "D1 binding DB missing" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json", ...corsHeaders },
-    });
-  }
-  const { results } = await env.DB.prepare(
-    `SELECT id, title, created_at, updated_at
-     FROM conversations
-     ORDER BY updated_at DESC
-     LIMIT 50`
-  ).all();
-
-  return new Response(JSON.stringify({ conversations: results || [] }), {
-    status: 200,
-    headers: { "Content-Type": "application/json", ...corsHeaders },
-  });
-}
-
-export async function handleGetTelemetrySummary(env, corsHeaders) {
-  if (!env.DB) {
-    return new Response(JSON.stringify({ error: "D1 binding DB missing" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json", ...corsHeaders },
-    });
+export async function handleGetTelemetrySummary(req, env) {
+  if (!env?.DB) {
+    return json({ error: "D1 binding DB missing" }, 500, req, env);
   }
 
   const since24h = Math.floor(Date.now() / 1000) - 86400;
@@ -62,23 +41,26 @@ export async function handleGetTelemetrySummary(env, corsHeaders) {
      LIMIT 10`
   ).all();
 
-  const { results: convCount } = await env.DB.prepare(
-    `SELECT COUNT(*) AS total_conversations FROM conversations`
-  ).all();
+  let totalConversations = 0;
+  try {
+    const row = await q(env, "SELECT COUNT(*) AS total_conversations FROM conversations").first();
+    totalConversations = row?.total_conversations ?? 0;
+  } catch (_) {
+    totalConversations = 0;
+  }
 
-  return new Response(
-    JSON.stringify({
+  return json(
+    {
       window: "24h",
-      total_conversations: convCount?.[0]?.total_conversations ?? 0,
+      total_conversations: totalConversations,
       total_requests: stats?.total_requests ?? 0,
       error_count: stats?.error_count ?? 0,
       timeout_count: stats?.timeout_count ?? 0,
       avg_latency_ms: Math.round(stats?.avg_latency_ms ?? 0),
       recent_errors: recentErrors || [],
-    }),
-    {
-      status: 200,
-      headers: { "Content-Type": "application/json", ...corsHeaders },
-    }
+    },
+    200,
+    req,
+    env
   );
 }
