@@ -1,9 +1,9 @@
 import { json, q } from "./lib.js";
 
 export async function logTelemetry(env, { endpoint, statusCode, latencyMs, errorCode = null, origin = null }) {
-  if (!env?.DB) return;
+  if (!(env?.Aura_db || env?.DB)) return;
   try {
-    await env.DB.prepare(
+    await (env.Aura_db || env.DB).prepare(
       `INSERT INTO telemetry_events (endpoint, status_code, latency_ms, error_code, origin, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`
     )
@@ -15,13 +15,13 @@ export async function logTelemetry(env, { endpoint, statusCode, latencyMs, error
 }
 
 export async function handleGetTelemetrySummary(req, env) {
-  if (!env?.DB) {
+  if (!(env?.Aura_db || env?.DB)) {
     return json({ error: "D1 binding DB missing" }, 500, req, env);
   }
 
   const since24h = Math.floor(Date.now() / 1000) - 86400;
 
-  const stats = await env.DB.prepare(
+  const stats = await (env.Aura_db || env.DB).prepare(
     `SELECT
        COUNT(*) AS total_requests,
        SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS error_count,
@@ -33,7 +33,7 @@ export async function handleGetTelemetrySummary(req, env) {
     .bind(since24h)
     .first();
 
-  const { results: recentErrors } = await env.DB.prepare(
+  const { results: recentErrors } = await (env.Aura_db || env.DB).prepare(
     `SELECT endpoint, status_code, latency_ms, error_code, origin, created_at
      FROM telemetry_events
      WHERE status_code >= 400

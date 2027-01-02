@@ -4,18 +4,24 @@ on:
   push:
     branches: [main]
     paths:
-      - "src/worker.js"
-      - "wrangler.toml"
+      - "src/**"
+      - "migrations/**"
       - "wrangler.jsonc"
+      - "wrangler.toml"
       - ".github/workflows/deploy-worker.yml"
+  workflow_dispatch:
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: aura-worker
     steps:
       - uses: actions/checkout@v4
       - uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy src/worker.js --name aura
+          config: aura-worker/wrangler.jsonc
+          command: deploy --config aura-worker/wrangler.jsonc --name aura
